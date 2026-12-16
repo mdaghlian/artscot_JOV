@@ -17,9 +17,9 @@ from prfpy_csenf.model import Iso2DGaussianModel
 from prfpy_csenf.fit import Iso2DGaussianFitter
 
 from artscot_JOV.load_saved_info import get_design_matrix_npy, load_data_tc, get_roi, get_yml_settings_path, load_params_generic 
-from artscot_JOV.utils import *
+from artscot_JOV.utils import dag_filter_for_nans, mask_time_series, process_prfpy_out
 
-from dpu_mini.utils import *
+from dpu_mini.utils import dag_hyphen_parse, dag_arg_checker, dag_find_file_in_folder
 
 def main(argv):
 
@@ -36,15 +36,19 @@ Args:
     --nr_jobs           number of parallel jobs
     --tc                use trust-constraint optimiser (default: L-BFGS-B)
     --bgfs              use L-BFGS-B optimiser
-    --ow                overwrite existing results
+    --constraints       optimiser: tc or bgfs (same as --tc / --bgfs)
+    --ow, --overwrite   overwrite existing results
+    --prf_in            input directory with the time series and ROI masks
+                        (default: <repo>/prf_for_pub)
+    --ignore_mask       fit every vertex, not only those in --roi_fit
+    --<key> [value]     override any setting in the yml file (no value = True)
 
 ---------------------------------------------------------------------------------------------------
     """
     prf_out = None
     script_dir = os.path.dirname(os.path.abspath(__file__))
     project_root = os.path.abspath(opj(script_dir, '..', '..'))
-    prf_in = opj(project_root, 'prf_for_pub') # or replace with your path to prf_for_pub
-    assert os.path.exists(prf_in)
+    prf_in = opj(project_root, 'prf_for_pub') # default input; change with --prf_in
     print('\n\n\n\n')
     # default
     ses = 'ses-1'
@@ -61,6 +65,7 @@ Args:
     constraints = 'tc'
     nr_jobs = None
     ignore_mask = False
+    zero_pad = False
     overwrite = False
     rsq_threshold = None
     yml_name = 's0_prf_analysis.yml'
@@ -68,37 +73,46 @@ Args:
     for i,arg in enumerate(argv):
         if arg in ('-s', '--sub'):
             sub = dag_hyphen_parse('sub', argv[i+1])
-        elif arg in ('--ses'):
-            ses = dag_hyphen_parse('ses', argv[i+1])            
+        elif arg == '--ses':
+            ses = dag_hyphen_parse('ses', argv[i+1])
         elif arg in ('-t', '--task'):
             task = dag_hyphen_parse('task', argv[i+1])
         elif arg == '--prf_out':
             prf_out = argv[i+1]
+        elif arg == '--prf_in':
+            prf_in = argv[i+1]
         elif arg in ("-r", "--roi_fit"):
             roi_fit = argv[i+1]
-        elif arg in ("--nr_jobs"):
-            nr_jobs = int(argv[i+1])  
-        elif arg in ("--tc"):
+        elif arg == "--nr_jobs":
+            nr_jobs = int(argv[i+1])
+        elif arg == "--tc":
             constraints = "tc"
-        elif arg in ("--bgfs"):
+        elif arg == "--bgfs":
             constraints = "bgfs"
-        elif arg in ("--ignore_mask"):
+        elif arg == "--constraints":
+            constraints = argv[i+1]
+        elif arg == "--ignore_mask":
             ignore_mask = True
             zero_pad = True
-        elif arg in ("--rsq_threshold"):
-            rsq_threshold = float(argv[i+1])                        
-        elif arg in ("--yml_name"):
+        elif arg == "--rsq_threshold":
+            rsq_threshold = float(argv[i+1])
+        elif arg == "--yml_name":
             yml_name = argv[i+1]
-        elif arg in ("--ow" or "--overwrite"):
+        elif arg in ("--ow", "--overwrite"):
             overwrite = True
         elif arg in ('-h', '--help'):
             print(main.__doc__)
             sys.exit(2)
-        elif '--' in arg:
-            ow_prf_settings[arg.split('--')[-1]] = dag_arg_checker(argv[i+1])    
+        elif arg.startswith('--'):
+            # any other --key [value] overrides the yml setting; a flag without a value is True
+            ow_prf_settings[arg[2:]] = dag_arg_checker(argv, i+1)
 
     if prf_out is None:
         sys.exit('Error: --prf_out is required')
+    if constraints not in ('tc', 'bgfs'):
+        sys.exit(f"Error: constraints must be 'tc' or 'bgfs', not {constraints!r}")
+    if not os.path.exists(prf_in):
+        sys.exit(f'Error: input directory {prf_in} does not exist (set it with --prf_in)')
 
     # Where to save everything
     prf_dir    = prf_out
@@ -142,24 +156,24 @@ Args:
     # ****************************************************
 
     # <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< LOAD TIME SERIES & MASK THE ROI   
-    print(prf_dir)
+    print(f'Input: {prf_in}')
+    print(f'Output: {prf_dir}')
 
     m_prf_tc_data = load_data_tc(
-        sub=sub, 
-        ses=ses, 
-        task_list=task, 
-        look_in=prf_in, 
+        sub=sub,
+        ses=ses,
+        task_list=task,
+        look_in=prf_in,
         n_timepts=n_timepts
         )[task]
     num_vx = m_prf_tc_data.shape[0]
-    roi_mask = get_roi(sub=sub, label=roi_fit)
+    roi_mask = get_roi(sub=sub, label=roi_fit, look_in=prf_in)
     # Are we limiting the fits to an roi?
     num_vx_in_roi = roi_mask.sum()
     print(roi_mask.shape)
     print(f'Fitting {roi_fit} {num_vx_in_roi} voxels out of {num_vx} voxels in total')
     print('Removing irrelevant times courses')
     print('These will be added in later, as zero fits in the parameters')
-    zero_pad = False
     print(m_prf_tc_data.shape)
     print(f'RSQ THRESHOLD {prf_settings["rsq_threshold"]}')
     if not ignore_mask:        
@@ -289,7 +303,7 @@ Args:
     # <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< DO ITERATIVE FIT
     iter_check = dag_find_file_in_folder([out, 'gauss', 'iter', constraints], output_dir, return_msg=None)
     if (iter_check is not None) and (not overwrite):
-        print('Already done {iter_check}')
+        print(f'Already done {iter_check}')
         sys.exit()        
 
     gauss_bounds = [
@@ -309,9 +323,7 @@ Args:
         g_constraints = []   # uses trust-constraint (slower, but moves further from grid
     elif prf_settings['constraints']=='bgfs':
         g_constraints = None # uses l-BFGS (which is faster)
-    else: 
-        g_constraints = prf_settings['constraints']
-        
+
 
     i_start_time = datetime.now().strftime('%Y-%m-%d_%H-%M')
     print(f'Starting iter {i_start_time}, constraints = {g_constraints}')

@@ -2,9 +2,9 @@ import numpy as np
 import matplotlib.pyplot as plt
 import os
 import pandas as pd
-import pickle
 from copy import deepcopy
 import sys
+import warnings
 opj = os.path.join
 
 
@@ -89,80 +89,6 @@ def prfpy_params_dict():
     }
 
     return p_order
-
-def set_tc_shape (tc_in, n_timepts = 225):
-    '''set_tc_shape
-    Force the timecourse to be n_units * n_time
-    '''
-    # *** ALWAYS n_units * n_time
-    if tc_in.shape[0] == n_timepts:
-        tc_out = tc_in.T
-    else:
-        tc_out = tc_in
-    return tc_out
-
-def mask_time_series(ts, mask, ts_axis = 1, zero_pad = False):    
-    '''mask_time_series    
-    Mask certain voxel time series for later fitting. This is useful if you want to fit a subset of voxels, 
-    to speed up fitting.
-
-    Input:
-    ----------
-    ts          np.ndarray          time series, default is nvx x time
-    mask        np.ndarray, bool    which vx to include (=True)
-    ts_axis     int                 which axis is time
-    zero_pad    bool                return the masked vx as flat time series    
-        
-    Output:
-    ----------
-    ts_out      np.ndarray          masked time series
-    '''
-    if zero_pad:
-        # initialize empty array and only keep the timecourses from label; 
-        # keeps the original dimensions for simplicity sake!     
-        ts_out = np.zeros_like(ts)
-
-        # insert timecourses 
-        lbl_true = np.where(mask == True)[0]
-        if ts_axis==0:
-            ts_out[:,lbl_true] = ts[:,lbl_true]
-        elif ts_axis==1:
-            ts_out[lbl_true,:] = ts[lbl_true,:]
-        else:
-            print('Bad ts_axis...')
-            sys.exit()
-    else:
-        # Don't pad everything...
-        if ts_axis==0:
-            ts_out = np.copy(ts[:,mask])        
-        elif ts_axis==1:
-            ts_out = np.copy(ts[mask,:])
-        else:
-            print('Bad ts_axis...')
-            sys.exit()
-    
-    return ts_out
-
-def process_prfpy_out(prfpy_out, mask=None):    
-    '''process_prfpy_out
-    Fit parameters can come out with nans, and are in the wrong shape
-    If we masked certain timeseries, we want to go back and put in empty values for fitted parameters. 
-    This is so that the shape of the vector is nice... (i.e., fits on the surface)
-    '''
-    if mask is None:
-        mask = np.ones(prfpy_out.shape[0], dtype=bool)
-    total_n_vx = mask.shape[0]
-    n_vx_fit = prfpy_out.shape[0]
-    n_pars = prfpy_out.shape[1]
-    n_vx_in_mask = mask.sum()
-    assert n_vx_fit==n_vx_in_mask
-    
-    filled_pars = np.zeros((total_n_vx, n_pars))
-
-    filled_pars[mask,:] = dag_filter_for_nans(prfpy_out)
-
-    return filled_pars
-
 
 def make_vx_wise_bounds(n_vx, bounds_in, **kwargs):
     '''make_vx_wise_bounds        
@@ -267,9 +193,6 @@ class Prf1T1M(object):
         self.saved_kwargs = kwargs
         self.incl_hrf = kwargs.get('incl_hrf', True)
         self.incl_rsq = kwargs.get('incl_rsq', True)
-        print(f'prf_params.shape[-1]={prf_params.shape[-1]}')
-        print(f'include hrf = {self.incl_hrf}')
-        print(f'include rsq = {self.incl_rsq}')
         #
         self.task = kwargs.get('task', None)
         self.n_vox = self.prf_params_np.shape[0]
@@ -291,14 +214,17 @@ class Prf1T1M(object):
             # angles like a clock
             self.params_dd['clock'] = dag_pol_to_clock(self.params_dd['pol'])
 
-        if self.model in ('norm', 'dog'):
-            # -> size ratio:
-            self.params_dd['size_ratio'] = self.params_dd['size_2'] / self.params_dd['size_1']
-            self.params_dd['amp_ratio'] = self.params_dd['amp_2'] / self.params_dd['amp_1']
-        if self.model == 'norm':
-            self.params_dd['bd_ratio'] = self.params_dd['b_val'] / self.params_dd['d_val']
-            # Suppression index 
-            self.params_dd['sup_idx'] = (self.params_dd['amp_1'] * self.params_dd['size_1']**2) / (self.params_dd['amp_2'] * self.params_dd['size_2']**2)
+        # Ratios are inf/nan for unfitted vertices (all-zero parameters); silence the warnings
+        with np.errstate(divide='ignore', invalid='ignore'):
+            if self.model in ('norm', 'dog'):
+                # -> size ratio:
+                self.params_dd['size_ratio'] = self.params_dd['size_2'] / self.params_dd['size_1']
+                self.params_dd['amp_ratio'] = self.params_dd['amp_2'] / self.params_dd['amp_1']
+            if self.model == 'norm':
+                self.params_dd['bd_ratio'] = self.params_dd['b_val'] / self.params_dd['d_val']
+                # Suppression index: ratio of the volumes of the excitatory and suppressive
+                # Gaussians, (amp_1 * size_1**2) / (amp_2 * size_2**2), over the whole plane
+                self.params_dd['sup_idx'] = (self.params_dd['amp_1'] * self.params_dd['size_1']**2) / (self.params_dd['amp_2'] * self.params_dd['size_2']**2)
         if self.model=='csf':
             self.params_dd['log10_SFp'] = np.log10(self.params_dd['SFp'])
             self.params_dd['log10_CSp'] = np.log10(self.params_dd['CSp'])
@@ -556,16 +482,12 @@ class PrfMulti(object):
     return_vx_mask: returns a mask (boolean array) for voxels
     return_th_param: returns the specified parameters, masked by the vx_mask
     add_prf_diff: add a difference between 2 prf_obj (e.g., diff between 2 tasks)
-    TODO: add_prf_mean: add a mean between 2 prf_obj (e.g., mean between 2 tasks)
 
     ** Plot functions **:
     hist: plot a histogram of a parameter
     scatter: scatter plot of 2 parameters
     multi_scatter: Several scatter plots... multiple comparisons...
     arrow: plot an arrow between 2 prf_obj
-
-    TODO: ? visual_field: plot voxels around the visual field of the voxels, masked by the vx_mask
-        and colored by a parameter
     '''
     def __init__(self,prf_obj_list, id_list):
         '''__init__
@@ -632,7 +554,6 @@ class PrfMulti(object):
                 idx_mask[th[th_key]] = True
                 vx_mask &= idx_mask
                 continue            
-            # print(th)
             id, comp, p = th_key_str.split('-')
             th_val = th[th_key]
             if id=='all':
@@ -750,7 +671,6 @@ class PrfMulti(object):
                 self.prf_obj[id1], self.prf_obj[id2], diff_id=new_id,
             )
             self.id_list += [new_id]
-    # TODO - add_prf_mean?    
     
     # ***************** OBJECT PLOT FUNCTIONS ***************** # 
     def hist(self, px, th=None, ax=None, **kwargs):
@@ -781,8 +701,6 @@ class PrfMulti(object):
 
 
         if th==None:
-            if 'diff' in (px_id, py_id):
-                print('bloop')             
             min_rsq = kwargs.get('min_rsq', .1)
             th = {
                 f'{px_id}-min-rsq':min_rsq,
@@ -832,18 +750,41 @@ class PrfMulti(object):
         th_plus = kwargs.get('th_plus', {})
         th = dict(**th, **th_plus)        
             
-        vx_mask = self.return_vx_mask(th)        
+        vx_mask = self.return_vx_mask(th)
         kwargs['title'] = kwargs.get('title', f'{pold}-{pnew}')
 
-        arrow_out = dag_arrow_plot(
-            ax, 
-            old_x=self.prf_obj[pold].pd_params['x'][vx_mask], 
-            old_y=self.prf_obj[pold].pd_params['y'][vx_mask], 
-            new_x=self.prf_obj[pnew].pd_params['x'][vx_mask], 
-            new_y=self.prf_obj[pnew].pd_params['y'][vx_mask], 
-            # arrow_col='angle', 
-            **kwargs
-            )
+        # dpu_mini's binning ignores min_vx_per_bin (it reads a differently named kwarg),
+        # so apply the minimum here: drop vertices whose (old ecc x polar angle) bin has
+        # fewer than min_vx_per_bin vertices. Bounds are inclusive, as in dpu_mini.
+        min_per_bin = kwargs.get('min_vx_per_bin', False)
+        if kwargs.get('do_binning', False) and min_per_bin and 'ecc_bounds' in kwargs and 'pol_bounds' in kwargs:
+            ox = self.prf_obj[pold].pd_params['x'][vx_mask].to_numpy()
+            oy = self.prf_obj[pold].pd_params['y'][vx_mask].to_numpy()
+            ecc, pol = np.hypot(ox, oy), np.arctan2(oy, ox)
+            keep = np.zeros(len(ox), dtype=bool)
+            eb, pb = kwargs['ecc_bounds'], kwargs['pol_bounds']
+            for i in range(len(eb) - 1):
+                for j in range(len(pb) - 1):
+                    b = (ecc >= eb[i]) & (ecc <= eb[i + 1]) & (pol >= pb[j]) & (pol <= pb[j + 1])
+                    if b.sum() >= min_per_bin:
+                        keep |= b
+            idx = np.where(vx_mask)[0]
+            vx_mask = vx_mask.copy()
+            vx_mask[idx[~keep]] = False
+
+        # With do_binning, empty ecc x polar-angle bins give nan means (not drawn);
+        # silence the 'Mean of empty slice' / 'invalid value' warnings this raises
+        with warnings.catch_warnings():
+            warnings.filterwarnings('ignore', message='Mean of empty slice', category=RuntimeWarning)
+            warnings.filterwarnings('ignore', message='invalid value encountered', category=RuntimeWarning)
+            arrow_out = dag_arrow_plot(
+                ax,
+                old_x=self.prf_obj[pold].pd_params['x'][vx_mask],
+                old_y=self.prf_obj[pold].pd_params['y'][vx_mask],
+                new_x=self.prf_obj[pnew].pd_params['x'][vx_mask],
+                new_y=self.prf_obj[pnew].pd_params['y'][vx_mask],
+                **kwargs
+                )
         return arrow_out 
     
     def visual_field(self, vf_obj, col_obj_p, th=None, **kwargs):
@@ -877,7 +818,6 @@ class PrfMulti(object):
             if p not in kwargs.keys():
                 continue
             if isinstance(kwargs[p], str):
-                # bloop
                 kwargs[p] = self.pd_params[kwargs[p]][vx_mask]
 
         dag_visual_field_scatter(
@@ -915,57 +855,6 @@ class PrfDiff(object):
             self.pd_params['shift_mag'], self.pd_params['shift_dir'] = dag_coord_convert(
                 self.pd_params['x'], self.pd_params['y'], 'cart2pol'
             )        
-        # some stuff needs to be recalculated?: (because they don't scale linearly...?
-        self.pd_params = pd.DataFrame(self.pd_params)
-
-    def return_vx_mask(self, th={}):
-        '''
-        ... as before ...
-        '''        
-
-        # Start with EVRYTHING        
-        vx_mask = np.ones(self.n_vox, dtype=bool)
-        for th_key in th.keys():
-            th_key_str = str(th_key) # convert to string... 
-            if 'roi' in th_key_str:
-                # Input roi specification...
-                vx_mask &= th[th_key]
-                continue # now next item in key
-
-            comp, p = th_key_str.split('-')
-            th_val = th[th_key]
-            if comp=='min':
-                vx_mask &= self.pd_params[p].gt(th_val)
-            elif comp=='max':
-                vx_mask &= self.pd_params[p].lt(th_val)
-            elif comp=='bound':
-                vx_mask &= self.pd_params[p].gt(th_val[0])
-                vx_mask &= self.pd_params[p].lt(th_val[1])
-            elif comp=='eq':
-                vx_mask &= self.pd_params[p].eq(th_val)
-            else:
-                sys.exit()
-        if hasattr(vx_mask, 'to_numpy'):
-            vx_mask = vx_mask.to_numpy()
-
-        return vx_mask
-
-
-class PrfMean(object):
-    def __init__(self, prf_obj1, prf_obj2, id):
-        # self.id = id
-        if not 'mean_' in id:
-            print('needs a mean_!')
-        self.model_labels1 = list(prf_obj1.pd_params.keys())
-        self.model_labels2 = list(prf_obj2.pd_params.keys())
-        self.n_vox = prf_obj1.n_vox 
-        self.pd_params = {}
-        
-        # Make mean and difference:
-        for i_label in self.model_labels1:
-            if i_label not in self.model_labels2:
-                continue
-            self.pd_params[i_label] = (self.pd_params[self.id2][i_label] +  self.pd_params[self.id1][i_label]) / 2
         # some stuff needs to be recalculated?: (because they don't scale linearly...?
         self.pd_params = pd.DataFrame(self.pd_params)
 

@@ -10,10 +10,11 @@ artscot_JOV.scpc_stats. See r0_reports/scpc_explained.md.
 Worst case (each run for every subject x ROI x task;
 artscot_JOV.scpc_stats.DEFAULT_LENGTHS)
 ------------------------------------------------------
-len_5mm, len_10mm : worst-case correlation length l0 = 5 / 10 mm, i.e.
-                    correlation exp(-distance / l0). scpc-python takes the worst
-                    case as avc (average pairwise correlation), so avc is set per
-                    ROI to the value l0 implies on that ROI's Euclidean
+len_5mm (main), len_3p5mm, len_10mm (sensitivity) : worst-case correlation
+                    length l0 = 5 / 3.5 / 10 mm, i.e. correlation
+                    exp(-distance / l0). scpc-python takes the worst case as
+                    avc (average pairwise correlation), so avc is set per ROI
+                    to the value l0 implies on that ROI's Euclidean
                     distances, computed with the package's own helpers.
 
 Coordinates: raw pial surface coordinates (mm) of the thresholded ROI
@@ -27,8 +28,9 @@ python spatial_scpc_euclidean.py sub-01 sub-02
 
 Outputs (prf_for_pub/spatial_scpc_euclidean/)
 ---------------------------------------------
-scpc_euclidean_results.csv : one row per subject x task x ROI x worst-case length
-scpc_euclidean_bars.png    : per-ROI mean d, per-subject significance
+scpc_euclidean_results.csv : one row per subject x task x ROI x worst-case length;
+                             p_bonf = Bonferroni across the ROIs of one subject x task
+scpc_euclidean_bars.{png,svg,pdf} : per-ROI mean d, per-subject significance (p < ALPHA, uncorrected)
 """
 import os
 import sys
@@ -37,6 +39,8 @@ import numpy as np
 import pandas as pd
 import matplotlib
 matplotlib.use('Agg')
+# keep text editable in Illustrator: TrueType fonts in pdf, <text> elements in svg
+matplotlib.rcParams.update({'pdf.fonttype': 42, 'ps.fonttype': 42, 'svg.fonttype': 'none'})
 import matplotlib.pyplot as plt
 
 from artscot_JOV.load_saved_info import default_prf_dir, get_roi
@@ -57,6 +61,7 @@ roi_list = ['v1custom', 'v2custom', 'v3custom', 'v3abcustom', 'v4custom',
 task_list = ['AS1', 'AS2']
 min_rsq, max_ecc, min_vx = 0.1, 5, 50          # same as PAIRED_df
 OPTIONS = DEFAULT_LENGTHS                      # name -> worst-case length (mm)
+ALPHA = 0.05                                   # per-subject tests (uncorrected; p_bonf also saved)
 
 
 # ---------------------------------------------------------------------------
@@ -78,7 +83,7 @@ def run_subject(sub):
     for task in task_list:
         d, vx_mask = load_shift_diff(sub, task, min_rsq=min_rsq, max_ecc=max_ecc)
         for roi in roi_list:
-            m = vx_mask & get_roi(sub, roi, combine_matches=True)
+            m = vx_mask & get_roi(sub, roi)
             if m.sum() < min_vx:
                 continue
             vx = np.where(m)[0]
@@ -93,7 +98,7 @@ def run_subject(sub):
 # ---------------------------------------------------------------------------
 def plot_bars(df):
     '''One panel per option x task. Bar = group mean over subjects of the
-    per-subject mean d; dots = subjects (x = p < 0.05, o = n.s.); whiskers =
+    per-subject mean d; dots = subjects (x = p < ALPHA, o = n.s.); whiskers =
     SCPC 95% CI; numbers = subjects significant / tested.'''
     options = list(OPTIONS)
     rois = roi_list
@@ -116,7 +121,7 @@ def plot_bars(df):
                 for key in keys:
                     r = do.loc[key]
                     x = k + offs[key[0]]
-                    sig = r.pvalue < 0.05
+                    sig = r.pvalue < ALPHA
                     n_sig += sig
                     ax.plot([x, x], [r.ci_lo, r.ci_hi], color='#6b6b6b', lw=0.8,
                             alpha=0.9 if sig else 0.4, zorder=2)
@@ -136,16 +141,27 @@ def plot_bars(df):
                 ax.spines[sp].set_visible(False)
         axs[i, 0].set_ylabel('mean d (deg)', fontsize=8)
     fig.suptitle('scpc-python on Euclidean pial coordinates. Bar = group mean of per-subject '
-                 'mean d; x = p < 0.05, o = n.s.; whiskers = 95% CI (clipped); '
+                 f'mean d; x = p < {ALPHA}, o = n.s.; whiskers = 95% CI (clipped); '
                  'numbers = significant / tested', fontsize=8.5)
     fig.tight_layout(rect=(0, 0, 1, 0.985))
     fig.savefig(opj(out_dir, 'scpc_euclidean_bars.png'), dpi=120)
+    fig.savefig(opj(out_dir, 'scpc_euclidean_bars.svg'))
+    fig.savefig(opj(out_dir, 'scpc_euclidean_bars.pdf'))
     plt.close(fig)
 
 
 if __name__ == '__main__':
     subs = sys.argv[1:] or sub_list
     df = pd.concat([run_subject(s) for s in subs], ignore_index=True)
+    # Bonferroni correction for testing several ROIs in each participant: multiply
+    # each p-value by the number of ROIs tested for that participant and condition
+    # (capped at 1). ROIs with fewer than min_vx vertices are not tested, so this
+    # number can be below 8. Done separately for each worst-case length.
+    n_roi = df.groupby(['sub', 'task', 'option']).pvalue.transform('size')
+    df['p_bonf'] = (df.pvalue * n_roi).clip(upper=1.0)
     df.to_csv(opj(out_dir, 'scpc_euclidean_results.csv'), index=False)
     plot_bars(df)
-    print(df.groupby('option').pvalue.apply(lambda p: f'{(p < 0.05).sum()}/{len(p)} p<0.05'))
+    print(df.groupby(['option', 'task']).apply(
+        lambda g: f'{(g.pvalue < ALPHA).sum()}/{len(g)} p<{ALPHA}, '
+                  f'{(g.p_bonf < ALPHA).sum()} after Bonferroni within subject',
+        include_groups=False))

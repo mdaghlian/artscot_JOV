@@ -1,6 +1,5 @@
 import numpy as np
 import sys
-from prfpy_csenf.rf import gauss2D_iso_cart
 
 def mask_time_series(ts, mask, ts_axis = 1, zero_pad = False):    
     '''mask_time_series    
@@ -74,19 +73,29 @@ def process_prfpy_out(prfpy_out, mask=None):
     filled_pars[mask,:] = dag_filter_for_nans(prfpy_out)
 
     return filled_pars
-def set_tc_shape (tc_in, n_timepts = 225):
+def set_tc_shape(tc_in, n_timepts=220):
     '''set_tc_shape
-    Force the timecourse to be n_units * n_time
+    Return the time course as n_units x n_time.
+    n_timepts is the expected number of time points (220 = 225 TRs - 5 cut).
+    A time x units array is transposed; an array with no axis of length
+    n_timepts is an error.
     '''
-    # *** ALWAYS n_units * n_time
+    if tc_in.ndim != 2:
+        raise ValueError(f'expected a 2D time course array, got shape {tc_in.shape}')
+    if tc_in.shape[1] == n_timepts:
+        return tc_in
     if tc_in.shape[0] == n_timepts:
-        tc_out = tc_in.T
-    else:
-        tc_out = tc_in
-    return tc_out
+        return tc_in.T
+    raise ValueError(f'time course of shape {tc_in.shape} has no axis of length n_timepts={n_timepts}')
+
+def _has_scotoma(scotoma_info):
+    # AS0 stores scotoma_centre = [] (None is also accepted as 'no scotoma')
+    centre = scotoma_info['scotoma_centre']
+    return centre is not None and len(centre) == 2
 
 def get_d2_target(x,y, scotoma_info, edge_or_com='com'):
-    if isinstance(scotoma_info['scotoma_centre'], list):
+    # AS0 has no scotoma: its scotoma_centre is [] -> distance is undefined (nan)
+    if _has_scotoma(scotoma_info):
         # Are we doing it with refrence to COM of scotoma, or EDGE?
         if edge_or_com=='com':
             target_coords = np.tile(scotoma_info['scotoma_centre'], (x.shape[0], 1))
@@ -95,7 +104,7 @@ def get_d2_target(x,y, scotoma_info, edge_or_com='com'):
 
         d2_target = np.sqrt((x-target_coords[:,0])**2+(y-target_coords[:,1])**2)
     else:
-        d2_target = np.ones_like(x) * np.NaN
+        d2_target = np.ones_like(x) * np.nan
     return d2_target
 
 def get_d2_target_change(x,y,new_x,new_y, scotoma_info, edge_or_com='com'):
@@ -111,14 +120,12 @@ def get_d2_target_change(x,y,new_x,new_y, scotoma_info, edge_or_com='com'):
     return d2_target_old, d2_target_new, change_in_d2_target
 
 def get_scot_mask(scotoma_info):
-        d2_scot_centre = np.sqrt((scotoma_info["grid"]["x_deg"]-scotoma_info["scotoma_centre"][0])**2+(scotoma_info["grid"]["y_deg"]-scotoma_info["scotoma_centre"][1])**2) 
-        as_mask = (d2_scot_centre>scotoma_info["scotoma_radius"])  * 1
+        # 1 outside the scotoma, 0 inside, on the stimulus pixel grid
         as_mask = is_xy_out_scotoma(scotoma_info["grid"]["x_deg"],scotoma_info["grid"]["y_deg"],scotoma_info)
 
         return as_mask
 
 def get_nearest_scot_edge(x,y,scotoma_info):
-        n_coords = x.shape[0]
         nearest_edge = np.zeros((x.shape[0],2)) # output coords of nearest edge
 
         # [1] Check if it is inside the scotoma
@@ -169,50 +176,11 @@ def get_nearest_scot_edge(x,y,scotoma_info):
         return nearest_edge
 
 def is_xy_out_scotoma(x,y,scotoma_info):
-    if isinstance(scotoma_info['scotoma_centre'], list):
+    # AS0 has no scotoma (scotoma_centre is []): everything is outside
+    if _has_scotoma(scotoma_info):
         d2_scot_centre = np.sqrt((x-scotoma_info["scotoma_centre"][0])**2+(y-scotoma_info["scotoma_centre"][1])**2)
         outside_scot = d2_scot_centre>scotoma_info["scotoma_radius"] * 1
     else:
         outside_scot = np.ones_like(x) * 1
 
     return outside_scot
-
-def calculate_sup_idx(prf_obj, prfpy_stim, th=None):
-    if th is None:
-        th = {'min-rsq':.1}
-    vx_mask = prf_obj.return_vx_mask(th)
-    n_vox = prf_obj.n_vox
-    n_pix = prfpy_stim.x_coordinates.shape[0]
-    aperture = prfpy_stim.ecc_coordinates > 5
-    prf = np.zeros((n_vox, n_pix, n_pix))                
-    print(prfpy_stim.x_coordinates[...,np.newaxis].shape)
-    # b = prf_obj.pd_params['amp_1'][vx_mask, np.newaxis,np.newaxis]*
-    print(prf_obj.pd_params['x'][vx_mask].shape)
-    print(prf_obj.pd_params['x'][vx_mask].shape)
-    mu_x = prf_obj.pd_params['x'][vx_mask].to_numpy()
-    mu_y = prf_obj.pd_params['y'][vx_mask].to_numpy()
-    size_1 = prf_obj.pd_params['size_1'][vx_mask].to_numpy()
-    size_2 = prf_obj.pd_params['size_2'][vx_mask].to_numpy()
-    amp_1 = prf_obj.pd_params['amp_1'][vx_mask].to_numpy()
-    amp_2 = prf_obj.pd_params['amp_2'][vx_mask].to_numpy()
-    prf = amp_1[...,np.newaxis, np.newaxis] * np.rot90(
-        gauss2D_iso_cart(
-            x=prfpy_stim.x_coordinates[...,np.newaxis],
-            y=prfpy_stim.y_coordinates[...,np.newaxis],
-            mu=(mu_x, mu_y),
-            sigma=(size_1),
-            normalize_RFs=False).T,axes=(1,2))
-    srf = amp_2[...,np.newaxis, np.newaxis] * np.rot90(
-        gauss2D_iso_cart(
-            x=prfpy_stim.x_coordinates[...,np.newaxis],
-            y=prfpy_stim.y_coordinates[...,np.newaxis],
-            mu=(mu_x, mu_y),
-            sigma=(size_2),
-            normalize_RFs=False).T,axes=(1,2))
-    prf[:,aperture] = 0
-    srf[:,aperture] = 0         
-
-    sup_idx = np.zeros(n_vox)
-    sup_idx[vx_mask] = prf.sum(axis=(1,2)) / srf.sum(axis=(1,2))    
-    return sup_idx
-

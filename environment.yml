@@ -1,24 +1,31 @@
 name: artscot
 channels:
   - conda-forge
-  - defaults
 dependencies:
+  # direct dependencies, at the versions the published results were run with. Transitive
+  # dependencies are not pinned; for an exact environment use environment.<platform>.lock.yml
   - python=3.12      # scpc-python needs >= 3.11
-  - numpy
-  - matplotlib
-  - scipy
-  - scikit-learn  
-  - pandas
-  - seaborn
-  - nibabel
-  - joblib
-  - statsmodels
-  - PyYaml
-  - jupyterlab
-  - ipykernel
+  - numpy=2.5.3
+  - scipy=1.18.1
+  - matplotlib=3.11.2
+  - pandas=3.0.6
+  - openpyxl=3.1.5   # Excel export of supplementary tables (supp_tables.py)
+  - seaborn=0.13.2
+  - scikit-learn=1.9.1
+  - statsmodels=0.15.0
   - nibabel=5.3.3
-  - nilearn=0.13.1  
+  - nilearn=0.13.1
+  - joblib=1.6.0
+  - pyyaml=6.0.3
+  - jupyterlab=4.6.4
+  - ipykernel=7.3.0
+  - git              # needed by pip for the scpc-python git+https install
   - pip
   - pip:
+      - tqdm==4.70.1
       # SCPC spatial inference (Mueller & Watson 2022), pinned to the tested commit
       - "scpc-python @ git+https://github.com/spatial-spur/scpc-python@83716a88de329d834b7b981d9bab7d58791b1633"
+      # local packages: git submodules (pinned commits) and this repo's analysis package
+      - -e ./prf_packages/dpu_mini
+      - -e ./prf_packages/prfpy_csenf
+      - -e ./analysis

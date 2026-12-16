@@ -8,14 +8,15 @@ import os
 opj = os.path.join
 import numpy as np
 
-from dpu_mini.utils import *
-from dpu_mini.stats import *
+from dpu_mini.utils import dag_hyphen_parse, dag_find_file_in_folder
+from dpu_mini.stats import dag_psc
 from dpu_mini.fs_tools import dag_load_nverts
 
 def main(argv):
     """
     ---------------------------
-    Get percent signal change of task time series
+    Get percent signal change of task time series.
+    Writes <sub>_<ses>_<task>_hemi-LR_{desc-avg_bold, mean_epi, run_correlation}.npy
 
     Args:
         -s|--sub        subject ID (e.g. 01 or sub-01)
@@ -150,7 +151,33 @@ def main(argv):
     
     lr_out_psc_file = opj(output_dir, f'{out}_hemi-LR_desc-avg_bold.npy')
     np.save(lr_out_psc_file, lr_data_psc)
-    print(f'Saved {lr_out_psc_file}')        
+    print(f'Saved {lr_out_psc_file}')
+
+    # *** Split-half reliability: correlation between the two runs, per vertex ***
+    # Each half (run 1, run 2) is converted to PSC with the same baseline as above, then
+    # correlated vertex by vertex (Pearson). Vertices where either half is flat get 0.
+    n_runs = len(lh_files)
+    if n_runs < 2:
+        print('Only 1 run, so no run correlation')
+        return
+    n_runs_half = n_runs // 2
+    lr_half = []
+    for runs in (slice(0, n_runs_half), slice(n_runs_half, n_runs)):
+        half = np.concatenate([
+            np.mean(np.stack(lh_data[runs], axis=0), axis=0),
+            np.mean(np.stack(rh_data[runs], axis=0), axis=0),
+        ], axis=0)
+        lr_half.append(dag_psc(ts_in=half, baseline_pt=baseline_pt))
+    lr_half = [h.astype(np.float64) for h in lr_half]   # as np.corrcoef
+    h1 = lr_half[0] - lr_half[0].mean(axis=1, keepdims=True)
+    h2 = lr_half[1] - lr_half[1].mean(axis=1, keepdims=True)
+    denom = np.sqrt((h1**2).sum(axis=1) * (h2**2).sum(axis=1))
+    run_correlation = np.zeros(h1.shape[0])
+    ok = (lr_half[0].std(axis=1) != 0) & (lr_half[1].std(axis=1) != 0)
+    run_correlation[ok] = (h1[ok] * h2[ok]).sum(axis=1) / denom[ok]
+    run_correlation_file = opj(output_dir, f'{out}_hemi-LR_run_correlation.npy')
+    np.save(run_correlation_file, run_correlation)
+    print(f'Saved {run_correlation_file}')
 
 
 

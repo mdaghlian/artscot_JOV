@@ -1,5 +1,4 @@
 import numpy as np
-import sys
 from copy import deepcopy, copy
 import matplotlib.pyplot as plt
 import matplotlib as mpl
@@ -263,17 +262,17 @@ class TSPlotter(Prf1T1M):
 
         # Do dm?        
         if do_dm:
-            ax[1].set_xticks(np.arange(ts_x[0], ts_x[-1],15))            
+            ts_ax.set_xticks(np.arange(ts_x[0], ts_x[-1],15))            
             dag_add_dm_to_ts(                
                 fig, 
-                ax=ax[1], 
+                ax=ts_ax, 
                 dm=self.prfpy_stim.design_matrix, 
                 TR_in_s=self.TR_in_s, 
                 dx_axs=2, do_time=False, 
                 move_y=-.1
                 )
-            ax[1].set_xticks(np.arange(ts_x[0], ts_x[-1],50))            
-            # ax[1].set_xticks([])
+            ts_ax.set_xticks(np.arange(ts_x[0], ts_x[-1],50))            
+            # ts_ax.set_xticks([])
 
 
         dag_update_fig_fontsize(fig, 15)        
@@ -321,7 +320,6 @@ class TSPlotter(Prf1T1M):
     def csf_ts_plot_get_info(self, idx):
         '''Calculate various stuff used when plotting the CSF
         '''
-        csenf_stim = self.prfpy_model.stimulus
         ncsf_info = {}
         for key in self.pd_params.keys():
             # if not isinstance(ncsf_info[key], (list, np.ndarray)):
@@ -385,18 +383,15 @@ class TSPlotter(Prf1T1M):
         '''csf_ts_plot
         Do a nice representation of the CSF timeseries model
         '''
-        TR_in_s = self.TR_in_s
         do_text     = kwargs.get('do_text', True)
         do_stim_info = kwargs.get('do_stim_info', True)
         do_crf = kwargs.get('do_crf', True)
-        time_pt_col = kwargs.get('time_pt_col', '#42eff5')
         fig = kwargs.get('fig', plt.figure()) #plt.figure())
         fig.clear()
         return_fig = kwargs.get('return_fig', True)
         dpi = kwargs.get('dpi', 100)
         # Load the specified info 
         ncsf_info = self.csf_ts_plot_get_info(idx)
-        ts_x = np.arange(0, ncsf_info['ts'].shape[-1]) * TR_in_s
         # Set up figure
         # SIMPLIFIED 
 
@@ -518,7 +513,7 @@ class TSPlotter(Prf1T1M):
         if time_pt is not None:
             con_ax.plot(
                 (time_pt*self.TR_in_s, time_pt*self.TR_in_s), (y1[0], y2[0]),
-                color=self.time_pt_col, linewidth=5, alpha=0.8)
+                color=time_pt_col, linewidth=5, alpha=0.8)
 
         # put x axis for con_s_ax and SF_ax at the top of the axis
         # SF_ax.xaxis.tick_top()
@@ -578,7 +573,6 @@ class TSPlotter(Prf1T1M):
         csf_ax.spines['top'].set_visible(False)        
 
     def sub_plot_crf(self, ax=None, idx=None, ncsf_info=None, time_pt=None, **kwargs):
-        time_pt_col = kwargs.get('time_pt_col', '#42eff5')    
         if ax is None:
             plt.figure()
             ax = plt.gca()
@@ -586,7 +580,7 @@ class TSPlotter(Prf1T1M):
             ncsf_info = self.csf_ts_plot_get_info(idx=idx)
         crf_ax = ax
         # Contrast response function at different SFs 
-        crf_ax.set_title(f'CRF')    
+        crf_ax.set_title('CRF')    
         crf_ax.set_xlabel('contrast (%)')
         crf_ax.set_ylabel('fMRI response (a.u.)')
         contrasts = np.linspace(0,100,100)
